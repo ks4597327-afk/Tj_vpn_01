@@ -1,0 +1,7 @@
+# Local Wrangler development secrets only (copy to .dev.vars; never commit .dev.vars)
+# In production, set these using:
+#   npx wrangler secret put FIREBASE_CLIENT_EMAIL
+#   npx wrangler secret put FIREBASE_PRIVATE_KEY
+FIREBASE_CLIENT_EMAIL=
+FIREBASE_PRIVATE_KEY=
+WG_AGENT_MTLS_TOKEN=

@@ -41,6 +41,12 @@ jobs:
           npm --prefix backend ci
           npm --prefix backend run typecheck
           npm --prefix backend test
+      - name: Install & Test Worker Backend
+        run: |
+          npm --prefix backend-worker ci
+          npm --prefix backend-worker run typecheck
+          npm --prefix backend-worker test
+          npm --prefix backend-worker run build
       - name: Install & Build Admin Website
         run: |
           npm --prefix admin-web ci
