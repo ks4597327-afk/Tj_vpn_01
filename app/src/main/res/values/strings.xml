@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">TJ VPN</string>
+    <string name="brand_display_name">TJ🪾VPN</string>
+    <string name="brand_owner">TOR JANAN</string>
+    <string name="brand_slogan">Your Internet. Your Privacy. Your Freedom.</string>
+    <string name="milestone_1_badge">MILESTONE 1 • FOUNDATION</string>
+    <string name="foundation_headline">Privacy-First Architecture Ready</string>
+    <string name="foundation_subcopy">Genuine WireGuard tunneling, Android Keystore key generation, Firebase Authentication, and Linux VPS infrastructure are staged for sequential verification.</string>
+    <string name="foundation_no_simulation_notice">No simulated VPN connections or placeholder server metrics are enabled.</string>
+</resources>

@@ -1,0 +1,279 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata (no secrets or VPN keys stored).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional verified or pending account email."
+        },
+        "username": {
+          "type": "string",
+          "description": "User display name or handle (2-40 characters)."
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile image URL or URI."
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["guest", "free", "premium"],
+          "description": "Current access tier. Elevated to premium only by trusted backend/admin."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the Firebase email is verified."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial profile creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["uid", "username", "accountType", "emailVerified", "createdAt", "updatedAt"]
+    },
+    "UserDevice": {
+      "title": "UserDevice",
+      "description": "Registered hardware device metadata under a user profile (never holds private keys).",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "description": "Unique device identifier matching document ID."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Human-readable hardware model/label."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android", "ios", "web", "desktop"],
+          "description": "Client operating system platform."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this device slot is active."
+        },
+        "registeredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of device registration."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last device check-in."
+        }
+      },
+      "required": ["deviceId", "deviceName", "platform", "active", "registeredAt", "lastSeenAt"]
+    },
+    "Country": {
+      "title": "Country",
+      "description": "Admin-managed VPN country catalogue entry.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Country name."
+        },
+        "code": {
+          "type": "string",
+          "description": "ISO country code (e.g., US, DE)."
+        },
+        "continent": {
+          "type": "string",
+          "description": "Geographic continent label."
+        },
+        "flag": {
+          "type": "string",
+          "description": "Unicode flag or country indicator."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether country is active in public catalogue."
+        }
+      },
+      "required": ["name", "code", "continent", "flag", "enabled"]
+    },
+    "VpnServer": {
+      "title": "VpnServer",
+      "description": "Verified WireGuard VPN server metadata (never holds server private keys).",
+      "type": "object",
+      "properties": {
+        "serverId": {
+          "type": "string",
+          "description": "Unique server ID matching document ID."
+        },
+        "countryId": {
+          "type": "string",
+          "description": "Parent country document ID."
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Denormalized country display name."
+        },
+        "city": {
+          "type": "string",
+          "description": "City name."
+        },
+        "publicEndpoint": {
+          "type": "string",
+          "description": "Public IP:Port or hostname:Port endpoint."
+        },
+        "protocol": {
+          "type": "string",
+          "enum": ["WIREGUARD"],
+          "description": "VPN protocol."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["HEALTHY", "DEGRADED", "OFFLINE", "MAINTENANCE"],
+          "description": "Operational health state."
+        },
+        "accessTier": {
+          "type": "string",
+          "enum": ["FREE", "PREMIUM"],
+          "description": "Minimum required user tier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server registration timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Latest operational status update timestamp."
+        }
+      },
+      "required": [
+        "serverId",
+        "countryId",
+        "countryName",
+        "city",
+        "publicEndpoint",
+        "protocol",
+        "status",
+        "accessTier",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Backend/admin-managed subscription entitlement per user.",
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": "string",
+          "enum": ["GUEST", "FREE", "PREMIUM"],
+          "description": "Entitlement plan."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "INACTIVE", "EXPIRED", "PENDING"],
+          "description": "Subscription status."
+        },
+        "expiryDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional expiration timestamp."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["NONE", "SYSTEM_FREE", "GOOGLE_PLAY", "ADMIN_GRANT"],
+          "description": "Billing or provisioning source."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": ["plan", "status", "provider", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator membership marker managed only via Admin SDK.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Administrator Firebase UID."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether admin privileges are active."
+        }
+      },
+      "required": ["uid", "active"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable backend security and administration audit log.",
+      "type": "object",
+      "properties": {
+        "actorUid": {
+          "type": "string",
+          "description": "Admin or user UID who triggered the event."
+        },
+        "action": {
+          "type": "string",
+          "description": "Action identifier."
+        },
+        "targetPath": {
+          "type": "string",
+          "description": "Target resource identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["actorUid", "action", "targetPath", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile documents scoped strictly to owner or admin."
+    },
+    "/users/{uid}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDevice" },
+      "description": "User hardware devices scoped to owner or admin."
+    },
+    "/countries/{countryId}": {
+      "schema": { "$ref": "#/entities/Country" },
+      "description": "Admin-managed countries catalogue."
+    },
+    "/servers/{serverId}": {
+      "schema": { "$ref": "#/entities/VpnServer" },
+      "description": "Admin-managed verified VPN servers."
+    },
+    "/subscriptions/{uid}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "User subscription entitlements writable only by trusted backend/admin."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator directory (Admin SDK only)."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin-readable immutable security audit trail (Admin SDK write only)."
+    }
+  }
+}

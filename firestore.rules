@@ -1,0 +1,211 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254)) &&
+             (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+             data.accountType is string && data.accountType in ['guest', 'free', 'premium'] &&
+             data.emailVerified is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDevice(data, deviceId) {
+      return data.deviceId is string && data.deviceId == deviceId && isValidId(deviceId) &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+             data.platform is string && data.platform in ['android', 'ios', 'web', 'desktop'] &&
+             data.active is bool &&
+             data.registeredAt is timestamp && data.registeredAt <= request.time &&
+             data.lastSeenAt is timestamp && data.lastSeenAt <= request.time;
+    }
+
+    function isValidCountry(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.code is string && data.code.size() >= 2 && data.code.size() <= 8 &&
+             data.continent is string && data.continent.size() >= 2 && data.continent.size() <= 40 &&
+             data.flag is string && data.flag.size() >= 1 && data.flag.size() <= 16 &&
+             data.enabled is bool;
+    }
+
+    function isValidServer(data, serverId) {
+      return data.serverId is string && data.serverId == serverId && isValidId(serverId) &&
+             data.countryId is string && isValidId(data.countryId) &&
+             data.countryName is string && data.countryName.size() >= 2 && data.countryName.size() <= 80 &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             data.publicEndpoint is string && data.publicEndpoint.size() >= 3 && data.publicEndpoint.size() <= 120 &&
+             data.protocol is string && data.protocol in ['WIREGUARD'] &&
+             data.status is string && data.status in ['HEALTHY', 'DEGRADED', 'OFFLINE', 'MAINTENANCE'] &&
+             data.accessTier is string && data.accessTier in ['FREE', 'PREMIUM'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSubscription(data) {
+      return data.plan is string && data.plan in ['GUEST', 'FREE', 'PREMIUM'] &&
+             data.status is string && data.status in ['ACTIVE', 'INACTIVE', 'EXPIRED', 'PENDING'] &&
+             (!('expiryDate' in data) || data.expiryDate == null || data.expiryDate is timestamp) &&
+             data.provider is string && data.provider in ['NONE', 'SYSTEM_FREE', 'GOOGLE_PLAY', 'ADMIN_GRANT'] &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(uid) &&
+                       isValidUserProfile(incoming(), uid) &&
+                       incoming().keys().hasAll(['uid', 'username', 'accountType', 'emailVerified', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'username', 'photoURL', 'accountType', 'emailVerified', 'createdAt', 'updatedAt']) &&
+                       (isAdmin() || (
+                         isOwner(uid) &&
+                         incoming().accountType in ['guest', 'free'] &&
+                         incoming().emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true)
+                       ));
+
+      allow update: if isSignedIn() &&
+                       isValidId(uid) &&
+                       isValidUserProfile(incoming(), uid) &&
+                       incoming().keys().hasAll(['uid', 'username', 'accountType', 'emailVerified', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'username', 'photoURL', 'accountType', 'emailVerified', 'createdAt', 'updatedAt']) &&
+                       (isAdmin() || (
+                         isOwner(uid) &&
+                         incoming().uid == existing().uid &&
+                         incoming().createdAt == existing().createdAt &&
+                         (incoming().emailVerified == existing().emailVerified || incoming().emailVerified == ('email_verified' in request.auth.token && request.auth.token.email_verified == true)) &&
+                         (
+                           (incoming().accountType == existing().accountType &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'photoURL', 'email', 'emailVerified', 'updatedAt'])) ||
+                           (existing().accountType == 'guest' &&
+                            incoming().accountType == 'free' &&
+                            ('firebase' in request.auth.token && 'sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider != 'anonymous') &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'photoURL', 'email', 'emailVerified', 'accountType', 'updatedAt']))
+                         )
+                       ));
+
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+
+      match /devices/{deviceId} {
+        allow get: if isValidId(uid) && isValidId(deviceId) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(uid) && (isOwner(uid) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(uid) &&
+                         isValidId(deviceId) &&
+                         isValidDevice(incoming(), deviceId) &&
+                         incoming().keys().hasAll(['deviceId', 'deviceName', 'platform', 'active', 'registeredAt', 'lastSeenAt']) &&
+                         incoming().keys().hasOnly(['deviceId', 'deviceName', 'platform', 'active', 'registeredAt', 'lastSeenAt']) &&
+                         (isOwner(uid) || isAdmin());
+
+        allow update: if isSignedIn() &&
+                         isValidId(uid) &&
+                         isValidId(deviceId) &&
+                         isValidDevice(incoming(), deviceId) &&
+                         incoming().keys().hasAll(['deviceId', 'deviceName', 'platform', 'active', 'registeredAt', 'lastSeenAt']) &&
+                         incoming().keys().hasOnly(['deviceId', 'deviceName', 'platform', 'active', 'registeredAt', 'lastSeenAt']) &&
+                         (isAdmin() || (
+                           isOwner(uid) &&
+                           incoming().deviceId == existing().deviceId &&
+                           incoming().registeredAt == existing().registeredAt &&
+                           incoming().platform == existing().platform &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'active', 'lastSeenAt'])
+                         ));
+
+        allow delete: if isValidId(uid) && isValidId(deviceId) && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    match /countries/{countryId} {
+      allow get: if isSignedIn() && isValidId(countryId) && (existing().enabled == true || isAdmin());
+      allow list: if isSignedIn() && (existing().enabled == true || isAdmin());
+
+      allow create, update: if isValidId(countryId) &&
+                               isValidCountry(incoming()) &&
+                               incoming().keys().hasAll(['name', 'code', 'continent', 'flag', 'enabled']) &&
+                               incoming().keys().hasOnly(['name', 'code', 'continent', 'flag', 'enabled']) &&
+                               isAdmin();
+
+      allow delete: if isValidId(countryId) && isAdmin();
+    }
+
+    match /servers/{serverId} {
+      allow get: if isSignedIn() && isValidId(serverId) && (existing().status == 'HEALTHY' || isAdmin());
+      allow list: if isSignedIn() && (existing().status == 'HEALTHY' || isAdmin());
+
+      allow create: if isValidId(serverId) &&
+                       isValidServer(incoming(), serverId) &&
+                       incoming().keys().hasAll(['serverId', 'countryId', 'countryName', 'city', 'publicEndpoint', 'protocol', 'status', 'accessTier', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['serverId', 'countryId', 'countryName', 'city', 'publicEndpoint', 'protocol', 'status', 'accessTier', 'createdAt', 'updatedAt']) &&
+                       isAdmin() &&
+                       exists(/databases/$(database)/documents/countries/$(incoming().countryId));
+
+      allow update: if isValidId(serverId) &&
+                       isValidServer(incoming(), serverId) &&
+                       incoming().keys().hasAll(['serverId', 'countryId', 'countryName', 'city', 'publicEndpoint', 'protocol', 'status', 'accessTier', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['serverId', 'countryId', 'countryName', 'city', 'publicEndpoint', 'protocol', 'status', 'accessTier', 'createdAt', 'updatedAt']) &&
+                       incoming().serverId == existing().serverId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isAdmin();
+
+      allow delete: if isValidId(serverId) && isAdmin();
+    }
+
+    match /subscriptions/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create, update: if isValidId(uid) &&
+                               isValidSubscription(incoming()) &&
+                               incoming().keys().hasAll(['plan', 'status', 'provider', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['plan', 'status', 'expiryDate', 'provider', 'updatedAt']) &&
+                               isAdmin();
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+  }
+}

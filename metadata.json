@@ -1,0 +1,6 @@
+{
+  "name": "TJ VPN",
+  "description": "TJ VPN — Global WireGuard VPN Android application and Admin Control Panel by TOR JANAN. Your Internet. Your Privacy. Your Freedom.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
