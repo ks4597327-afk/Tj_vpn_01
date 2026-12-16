@@ -9,6 +9,17 @@ import {
   ControlPlaneStore,
   createWorkerControlPlane,
 } from './services/controlPlaneStore.js';
+import { FirestoreRestError } from './services/firestoreRest.js';
+import { GoogleAuthError } from './services/googleAuth.js';
+
+function sanitizeErrorMessage(raw: string): string {
+  return raw
+    .replace(/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '[REDACTED_PEM]')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/ya29\.[A-Za-z0-9\-._]+/g, '[REDACTED_TOKEN]')
+    .replace(/assertion=[^\s&]+/gi, 'assertion=[REDACTED]')
+    .slice(0, 300);
+}
 
 export interface CreateWorkerAppOptions {
   env: WorkerAppEnv;
@@ -123,6 +134,30 @@ export function createWorkerApp(options: CreateWorkerAppOptions): Hono<{ Variabl
         err.statusCode as 400 | 401 | 403 | 404 | 409 | 500 | 503,
       );
     }
+
+    const upstreamStatus =
+      err instanceof FirestoreRestError || err instanceof GoogleAuthError
+        ? err.statusCode
+        : undefined;
+    const upstreamCode =
+      err instanceof FirestoreRestError
+        ? err.grpcStatus
+        : err instanceof GoogleAuthError
+          ? err.oauthCode ?? err.stage
+          : undefined;
+
+    console.error(
+      JSON.stringify({
+        event: 'worker_internal_error',
+        method: c.req.method,
+        path: c.req.path,
+        errorName: err instanceof Error ? err.name : 'UnknownError',
+        errorMessage: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
+        ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
+        ...(upstreamCode !== undefined ? { upstreamCode } : {}),
+      }),
+    );
+
     return c.json(
       {
         error: 'INTERNAL_ERROR',

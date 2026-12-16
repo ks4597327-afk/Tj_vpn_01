@@ -155,7 +155,7 @@ export class FirestoreRestClient {
   readonly databaseId: string;
   readonly databaseResourceName: string;
   readonly documentsRoot: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly customFetch?: typeof fetch;
 
   constructor(private readonly options: FirestoreRestClientOptions) {
     this.databaseId = options.databaseId && options.databaseId.length > 0 ? options.databaseId : '(default)';
@@ -164,7 +164,11 @@ export class FirestoreRestClient {
       : 'https://firestore.googleapis.com/v1';
     this.databaseResourceName = `projects/${options.projectId}/databases/${this.databaseId}`;
     this.documentsRoot = `${this.databaseResourceName}/documents`;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.customFetch = options.fetchImpl;
+  }
+
+  private callFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return this.customFetch ? this.customFetch(input, init) : fetch(input, init);
   }
 
   private async getAuthHeaders(): Promise<Record<string, string>> {
@@ -198,7 +202,7 @@ export class FirestoreRestClient {
   async getDocument(docPath: string): Promise<{ id: string; data: Record<string, unknown> } | null> {
     const url = `${this.baseOrigin}/${this.documentsRoot}/${this.encodeDocPath(docPath)}`;
     const headers = await this.getAuthHeaders();
-    const res = await this.fetchImpl(url, { method: 'GET', headers });
+    const res = await this.callFetch(url, { method: 'GET', headers });
     if (res.status === 404) {
       return null;
     }
@@ -239,7 +243,7 @@ export class FirestoreRestClient {
       }));
     }
 
-    const res = await this.fetchImpl(url, {
+    const res = await this.callFetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({ writes: [writeObj] }),
@@ -252,7 +256,7 @@ export class FirestoreRestClient {
   async deleteDocument(docPath: string): Promise<void> {
     const url = `${this.baseOrigin}/${this.documentsRoot}/${this.encodeDocPath(docPath)}`;
     const headers = await this.getAuthHeaders();
-    const res = await this.fetchImpl(url, { method: 'DELETE', headers });
+    const res = await this.callFetch(url, { method: 'DELETE', headers });
     if (res.status === 404) {
       return;
     }
@@ -301,7 +305,7 @@ export class FirestoreRestClient {
       structuredQuery.limit = opts.limit;
     }
 
-    const res = await this.fetchImpl(url, {
+    const res = await this.callFetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({ structuredQuery }),

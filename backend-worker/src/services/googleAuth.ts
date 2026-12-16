@@ -2,9 +2,28 @@ import { SignJWT } from 'jose';
 
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const DEFAULT_SCOPES = [
+  'https://www.googleapis.com/auth/cloud-platform',
   'https://www.googleapis.com/auth/datastore',
   'https://www.googleapis.com/auth/identitytoolkit',
 ].join(' ');
+
+export type GoogleAuthErrorStage =
+  | 'private_key_parse'
+  | 'crypto_import'
+  | 'oauth_http'
+  | 'oauth_response';
+
+export class GoogleAuthError extends Error {
+  constructor(
+    public readonly stage: GoogleAuthErrorStage,
+    message: string,
+    public readonly statusCode?: number,
+    public readonly oauthCode?: string,
+  ) {
+    super(message);
+    this.name = 'GoogleAuthError';
+  }
+}
 
 interface CachedPrivateKey {
   fingerprint: string;
@@ -19,9 +38,13 @@ interface CachedAccessToken {
 
 let cachedKey: CachedPrivateKey | null = null;
 let cachedToken: CachedAccessToken | null = null;
+let inFlightToken: { fingerprint: string; promise: Promise<string> } | null = null;
 
 export function normalizePemPrivateKey(rawPem: string): string {
-  return rawPem.replace(/\\n/g, '\n').trim();
+  return rawPem
+    .replace(/\\\\r\\\\n|\\\\n|\\\\r/g, '\n')
+    .replace(/\\r\\n|\\n|\\r/g, '\n')
+    .trim();
 }
 
 function pemToPkcs8Bytes(pem: string): ArrayBuffer {
@@ -30,10 +53,21 @@ function pemToPkcs8Bytes(pem: string): ArrayBuffer {
     /-----BEGIN PRIVATE KEY-----([\s\S]+?)-----END PRIVATE KEY-----/,
   );
   if (!match) {
-    throw new Error('FIREBASE_PRIVATE_KEY must be a valid PKCS#8 PEM private key.');
+    throw new GoogleAuthError(
+      'private_key_parse',
+      'FIREBASE_PRIVATE_KEY is missing valid PKCS#8 PEM BEGIN/END markers.',
+    );
   }
   const base64Body = match[1].replace(/\s+/g, '');
-  const binary = atob(base64Body);
+  let binary: string;
+  try {
+    binary = atob(base64Body);
+  } catch {
+    throw new GoogleAuthError(
+      'private_key_parse',
+      'FIREBASE_PRIVATE_KEY base64 body could not be decoded.',
+    );
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
@@ -55,16 +89,25 @@ async function getSigningKey(clientEmail: string, privateKeyPem: string): Promis
     return { key: cachedKey.key, fingerprint };
   }
   const pkcs8 = pemToPkcs8Bytes(privateKeyPem);
-  const key = await crypto.subtle.importKey(
-    'pkcs8',
-    pkcs8,
-    {
-      name: 'RSASSA-PKCS1-v1_5',
-      hash: 'SHA-256',
-    },
-    false,
-    ['sign'],
-  );
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey(
+      'pkcs8',
+      pkcs8,
+      {
+        name: 'RSASSA-PKCS1-v1_5',
+        hash: 'SHA-256',
+      },
+      false,
+      ['sign'],
+    );
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : 'CryptoError';
+    throw new GoogleAuthError(
+      'crypto_import',
+      `Failed to import PKCS#8 private key (${errName}).`,
+    );
+  }
   cachedKey = { fingerprint, key };
   return { key, fingerprint };
 }
@@ -77,12 +120,16 @@ export interface GoogleServiceAccountConfig {
 }
 
 export class GoogleServiceAccountAuth {
-  private readonly fetchImpl: typeof fetch;
+  private readonly customFetch?: typeof fetch;
   private readonly scopes: string;
 
   constructor(private readonly config: GoogleServiceAccountConfig) {
-    this.fetchImpl = config.fetchImpl ?? fetch;
+    this.customFetch = config.fetchImpl;
     this.scopes = config.scopes ?? DEFAULT_SCOPES;
+  }
+
+  private callFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return this.customFetch ? this.customFetch(input, init) : fetch(input, init);
   }
 
   async getAccessToken(): Promise<string> {
@@ -97,6 +144,26 @@ export class GoogleServiceAccountAuth {
       return cachedToken.accessToken;
     }
 
+    if (inFlightToken && inFlightToken.fingerprint === fingerprint) {
+      return inFlightToken.promise;
+    }
+
+    const tokenPromise = this.exchangeJwtForToken(key, fingerprint, nowMs);
+    inFlightToken = { fingerprint, promise: tokenPromise };
+    try {
+      return await tokenPromise;
+    } finally {
+      if (inFlightToken?.promise === tokenPromise) {
+        inFlightToken = null;
+      }
+    }
+  }
+
+  private async exchangeJwtForToken(
+    key: CryptoKey,
+    fingerprint: string,
+    nowMs: number,
+  ): Promise<string> {
     const nowSec = Math.floor(nowMs / 1000);
     const assertion = await new SignJWT({
       scope: this.scopes,
@@ -114,7 +181,7 @@ export class GoogleServiceAccountAuth {
       assertion,
     });
 
-    const response = await this.fetchImpl(GOOGLE_OAUTH_TOKEN_URL, {
+    const response = await this.callFetch(GOOGLE_OAUTH_TOKEN_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -123,7 +190,27 @@ export class GoogleServiceAccountAuth {
     });
 
     if (!response.ok) {
-      throw new Error(`Google OAuth2 token exchange failed with status ${response.status}.`);
+      let oauthError: string | undefined;
+      let oauthDescription: string | undefined;
+      try {
+        const errJson = (await response.json()) as {
+          error?: unknown;
+          error_description?: unknown;
+        };
+        if (typeof errJson.error === 'string') oauthError = errJson.error;
+        if (typeof errJson.error_description === 'string') oauthDescription = errJson.error_description;
+      } catch {
+        // Ignore unparseable OAuth error response
+      }
+      const detail = [oauthError, oauthDescription].filter(Boolean).join(': ');
+      throw new GoogleAuthError(
+        'oauth_http',
+        detail
+          ? `Google OAuth2 token exchange failed (${response.status}): ${detail}`
+          : `Google OAuth2 token exchange failed with status ${response.status}.`,
+        response.status,
+        oauthError,
+      );
     }
 
     const payload = (await response.json()) as {
@@ -132,7 +219,10 @@ export class GoogleServiceAccountAuth {
     };
 
     if (!payload.access_token) {
-      throw new Error('Google OAuth2 response did not contain access_token.');
+      throw new GoogleAuthError(
+        'oauth_response',
+        'Google OAuth2 response did not contain access_token.',
+      );
     }
 
     const expiresInSec = typeof payload.expires_in === 'number' ? payload.expires_in : 3600;
@@ -148,4 +238,5 @@ export class GoogleServiceAccountAuth {
 export function resetGoogleAuthCacheForTests(): void {
   cachedKey = null;
   cachedToken = null;
+  inFlightToken = null;
 }

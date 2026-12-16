@@ -47,13 +47,17 @@ interface AccountsLookupResponse {
 
 export class FirebaseJwtVerifier {
   private readonly jwks: JWTVerifyGetKey;
-  private readonly fetchImpl: typeof fetch;
+  private readonly customFetch?: typeof fetch;
   private readonly checkRevoked: boolean;
 
   constructor(private readonly options: FirebaseJwtVerifierOptions) {
     this.jwks = options.jwks ?? getDefaultFirebaseJwks();
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.customFetch = options.fetchImpl;
     this.checkRevoked = options.checkRevoked ?? true;
+  }
+
+  private callFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    return this.customFetch ? this.customFetch(input, init) : fetch(input, init);
   }
 
   async verifyIdToken(idToken: string): Promise<DecodedFirebaseUser> {
@@ -120,7 +124,7 @@ export class FirebaseJwtVerifier {
     const accessToken = await this.options.googleAuth.getAccessToken();
     const url = `${IDENTITY_TOOLKIT_BASE}/projects/${encodeURIComponent(this.options.projectId)}/accounts:lookup`;
 
-    const response = await this.fetchImpl(url, {
+    const response = await this.callFetch(url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,

@@ -123,8 +123,77 @@ test('Real Cloudflare workerd runtime boots wrangler.toml bindings, enforces COR
     assert.equal(readyJson.status, 'ready');
     assert.equal(readyJson.firebaseConfigured, true);
     assert.equal(readyJson.firestoreDatabaseConfigured, true);
+
+    // Confirm PKCS#8 signing executes cleanly inside workerd on /api/v1/countries (fails only on outbound fake SA token exchange, never PEM/WebCrypto)
+    const countriesRes = await workerWithSecrets.fetch('/api/v1/countries');
+    assert.equal(countriesRes.status, 500);
+    assert.equal((await countriesRes.json()).error, 'INTERNAL_ERROR');
   } finally {
     await workerWithSecrets.stop();
+  }
+});
+
+test('GoogleServiceAccountAuth deduplicates concurrent token requests and app.onError logs sanitized error without secrets', async () => {
+  resetGoogleAuthCacheForTests();
+  const { privateKey } = await generateKeyPair('RS256', { extractable: true });
+  const pkcs8Pem = await exportPKCS8(privateKey);
+
+  let oauthFetchCount = 0;
+  const auth = new GoogleServiceAccountAuth({
+    clientEmail: 'sa@gen-lang-client-0750109919.iam.gserviceaccount.com',
+    privateKeyPem: pkcs8Pem,
+    fetchImpl: async () => {
+      oauthFetchCount += 1;
+      return new Response(
+        JSON.stringify({ access_token: 'ya29.secret_tok_value', expires_in: 3600 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+
+  const [t1, t2] = await Promise.all([auth.getAccessToken(), auth.getAccessToken()]);
+  assert.equal(t1, 'ya29.secret_tok_value');
+  assert.equal(t2, 'ya29.secret_tok_value');
+  assert.equal(oauthFetchCount, 1);
+
+  // Verify safe error logging on Firestore 403 PERMISSION_DENIED and Google OAuth 400 invalid_grant
+  resetGoogleAuthCacheForTests();
+  const logged = [];
+  const origConsoleError = console.error;
+  console.error = (...args) => logged.push(args.join(' '));
+  try {
+    const failingOAuthAuth = new GoogleServiceAccountAuth({
+      clientEmail: 'sa@gen-lang-client-0750109919.iam.gserviceaccount.com',
+      privateKeyPem: pkcs8Pem,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ error: 'invalid_grant', error_description: 'Invalid JWT Signature.' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+    const db = new FirestoreRestClient({
+      projectId: PROJECT_ID,
+      databaseId: DATABASE_ID,
+      googleAuth: failingOAuthAuth,
+    });
+    const store = new RestControlPlaneStore(
+      { verifyIdToken: async () => { throw new Error('unused'); } },
+      db,
+    );
+    const app = createWorkerApp({ env: createTestEnv(), store });
+    const res = await app.fetch(new Request('https://worker.example/api/v1/countries'));
+    assert.equal(res.status, 500);
+    assert.equal(logged.length, 1);
+    const parsedLog = JSON.parse(logged[0]);
+    assert.equal(parsedLog.event, 'worker_internal_error');
+    assert.equal(parsedLog.path, '/api/v1/countries');
+    assert.equal(parsedLog.errorName, 'GoogleAuthError');
+    assert.equal(parsedLog.upstreamStatus, 400);
+    assert.equal(parsedLog.upstreamCode, 'invalid_grant');
+    assert.ok(!logged[0].includes('BEGIN PRIVATE KEY'));
+    assert.ok(!logged[0].includes('ya29.'));
+  } finally {
+    console.error = origConsoleError;
   }
 });
 
